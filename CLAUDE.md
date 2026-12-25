@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 “起来走走”是一个中文 Windows 桌面久坐提醒：默认每 45 分钟弹出 Canvas 绘制的走路卡通小人。支持 15/30/45/60 分钟间隔、暂停、单次延后 5 分钟和最小化桌面倒计时条。
 
-运行时仅使用 Python 3.10+ 标准库（Tkinter、`ctypes`）；PyInstaller 只用于构建。目标平台是 64 位 Windows 10/11，不是 Web 或系统托盘服务。
+运行时仅使用 Python 3.10+ 标准库（Tkinter、`ctypes`、`winreg`）；PyInstaller 只用于构建。目标平台是 64 位 Windows 10/11，不是 Web 或系统托盘服务。
 
 ## 常用命令
 
@@ -29,7 +29,7 @@ python -m py_compile walk_reminder.py test_walk_reminder.py
 python walk_reminder.py --smoke-test
 ```
 
-`--smoke-test` 会显示并操作窗口，覆盖提醒创建、动画路径、延后提醒、暂停/继续、间隔切换、最小化和恢复。它不是无界面单元测试；应在交互式 Windows 桌面会话中运行，先关闭正常运行的程序实例。成功时退出码为 0，并输出 `SMOKE OK`。
+`--smoke-test` 会显示并操作窗口，覆盖提醒创建、动画路径、延后提醒、暂停/继续、间隔切换、最小化/恢复和开机自动运行选项。它不是无界面单元测试；应在交互式 Windows 桌面会话中运行，先关闭正常运行的程序实例。成功时退出码为 0，并输出 `SMOKE OK`。
 
 没有配置独立的 linter、formatter、依赖锁定文件或 CI。构建工具仅在需要时安装：
 
@@ -71,6 +71,7 @@ build_exe.bat
 - 修改间隔会重新开始本轮计时。
 - 最小化不是退出：主窗口隐藏并显示桌面倒计时小条；单击小条恢复，右键菜单可暂停或退出。主窗口右上角 × 才完全退出。
 - 提醒与主窗口共享 `topmost_enabled`；提示音使用 Windows `MessageBeep`，没有额外音频文件。
+- 主窗口的“开机启动”默认关闭，通过 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `WalkReminder` 值开关；打包版记录 `sys.executable`，源码版记录 `pythonw.exe` 和脚本绝对路径。程序移动后再次启动会更新已有启动命令；不要改成需要管理员权限的全局启动项。交互验收必须 mock 注册表写入。
 
 ### Windows 与打包边界
 
@@ -87,7 +88,7 @@ WALK_REMINDER_SMOKE_TEST=1 dist/起来走走.exe
 
 ## 测试范围
 
-- `test_walk_reminder.py`：倒计时、边界到零、暂停/继续、重置、长时间休眠和非法间隔参数。
-- `run_smoke_test()`：真实 Tk 交互验收，并检查人物移动路径。
+- `test_walk_reminder.py`：倒计时、边界到零、暂停/继续、重置、长时间休眠、非法间隔参数，以及模拟注册表的开机自动运行读写。
+- `run_smoke_test()`：真实 Tk 交互验收，并检查人物移动路径和开机自动运行选项的点击路径。
 - `launch.vbs` 只是使用 `pyw.exe`/`pythonw.exe` 的源码启动器，不参与 exe 运行。
 - `dist/起来走走.exe` 是被 Git 跟踪的交付产物；`build/`、`__pycache__/` 和临时预览截图不提交。

@@ -13,6 +13,7 @@ import os
 import sys
 import time
 import tkinter as tk
+from tkinter import messagebox
 from dataclasses import dataclass
 from typing import Callable
 
@@ -20,6 +21,70 @@ try:
     import winsound
 except ImportError:  # 便于在非 Windows 系统阅读、检查代码
     winsound = None
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_VALUE_NAME = "WalkReminder"
+
+
+def startup_command() -> str:
+    """当前程序在 Windows 登录时应运行的命令。"""
+    if getattr(sys, "frozen", False):
+        return f'"{os.path.realpath(sys.executable)}"'
+    # 与 launch.vbs 一致，优先使用不显示控制台窗口的 Python 启动器。
+    executable = os.path.realpath(sys.executable)
+    if os.path.basename(executable).lower() == "python.exe":
+        pythonw = os.path.join(os.path.dirname(executable), "pythonw.exe")
+        if os.path.isfile(pythonw):
+            executable = pythonw
+    return f'"{executable}" "{os.path.realpath(os.path.abspath(__file__))}"'
+
+
+def read_startup_command() -> str | None:
+    """读取本程序在当前用户下的启动命令，未设置时返回 None。"""
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, STARTUP_VALUE_NAME)
+            return str(value)
+    except FileNotFoundError:
+        return None
+
+
+def set_auto_start(enabled: bool) -> None:
+    """只修改当前用户的启动项；调用方负责向用户显示系统错误。"""
+    if winreg is None:
+        raise OSError("开机自动运行仅支持 Windows")
+    if enabled:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.SetValueEx(key, STARTUP_VALUE_NAME, 0, winreg.REG_SZ,
+                              startup_command())
+    else:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                                winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, STARTUP_VALUE_NAME)
+        except FileNotFoundError:
+            pass
+
+
+def auto_start_enabled() -> bool:
+    """读取选项状态；程序移动位置后，尽量更新启动命令。"""
+    if winreg is None:
+        return False
+    try:
+        saved_command = read_startup_command()
+        if saved_command is not None and saved_command != startup_command():
+            set_auto_start(True)
+        return saved_command is not None
+    except OSError:
+        return False
 
 
 # 温暖、安静的配色，避免健康提醒本身成为视觉负担。
@@ -239,6 +304,7 @@ class WalkReminder:
         self.snooze_seconds = 5 * 60
         self.sound_enabled = tk.BooleanVar(value=True)
         self.topmost_enabled = tk.BooleanVar(value=True)
+        self.auto_start_enabled = tk.BooleanVar(value=auto_start_enabled())
         self.interval_var = tk.IntVar(value=minutes)
         self.status_var = tk.StringVar(value="后台运行中")
         self.last_display = ""
@@ -256,6 +322,7 @@ class WalkReminder:
         self._set_icon()
         self._build_main()
         self._center_window(root, 440, 674)
+        self.root.geometry("")
         self._tick()
         if test:
             root.after(350, self.show_alert)
@@ -339,16 +406,20 @@ class WalkReminder:
 
         options = tk.Frame(main, bg=CREAM)
         options.pack()
+        options.columnconfigure((0, 1, 2), weight=1, uniform="options")
+        check_options = {"bg": CREAM, "activebackground": CREAM, "fg": MUTED,
+                         "activeforeground": MUTED, "selectcolor": CREAM,
+                         "font": font(9), "bd": 0, "highlightthickness": 0,
+                         "cursor": "hand2", "anchor": tk.CENTER}
         tk.Checkbutton(options, text="提示音", variable=self.sound_enabled,
-                       bg=CREAM, activebackground=CREAM, fg=MUTED,
-                       activeforeground=MUTED, selectcolor=CREAM,
-                       font=font(9), bd=0, highlightthickness=0,
-                       cursor="hand2").pack(side=tk.LEFT, padx=(0, 17))
+                       **check_options).grid(row=0, column=0, padx=4)
         tk.Checkbutton(options, text="窗口置顶", variable=self.topmost_enabled,
-                       command=self._toggle_topmost, bg=CREAM,
-                       activebackground=CREAM, fg=MUTED, activeforeground=MUTED,
-                       selectcolor=CREAM, font=font(9), bd=0,
-                       highlightthickness=0, cursor="hand2").pack(side=tk.LEFT)
+                       command=self._toggle_topmost,
+                       **check_options).grid(row=0, column=1, padx=4)
+        self.auto_start_check = tk.Checkbutton(
+            options, text="开机启动", variable=self.auto_start_enabled,
+            command=self._toggle_auto_start, **check_options)
+        self.auto_start_check.grid(row=0, column=2, padx=4)
 
         tk.Label(main, text="最小化后，桌面右下角会保留倒计时小条",
                  font=font(8), fg="#9B9F97", bg=CREAM).pack(side=tk.BOTTOM)
@@ -434,6 +505,16 @@ class WalkReminder:
             self.mini.attributes("-topmost", value)
         if self.alert and self.alert.winfo_exists():
             self.alert.attributes("-topmost", value)
+
+    def _toggle_auto_start(self):
+        enabled = self.auto_start_enabled.get()
+        try:
+            set_auto_start(enabled)
+        except OSError as exc:
+            self.auto_start_enabled.set(not enabled)
+            messagebox.showerror("设置开机自动运行",
+                                 f"无法修改 Windows 启动项：{exc}\n请稍后重试。",
+                                 parent=self.root)
 
     def set_interval(self, minutes: int):
         self.interval_var.set(minutes)
@@ -643,6 +724,23 @@ def run_smoke_test(app: WalkReminder) -> None:
     """在真实 Tk 窗口上自动验收主要交互，并关闭程序。"""
     root = app.root
     results = []
+    original_set_auto_start = globals()["set_auto_start"]
+    fake_registry = {}
+
+    def fake_set_auto_start(enabled):
+        if enabled:
+            fake_registry[STARTUP_VALUE_NAME] = startup_command()
+        else:
+            fake_registry.pop(STARTUP_VALUE_NAME, None)
+
+    # 验收完整点击路径，但不改动测试电脑的真实开机启动项。
+    globals()["set_auto_start"] = fake_set_auto_start
+    root.protocol("WM_DELETE_WINDOW", lambda: finish(1))
+
+    def finish(status=0):
+        globals()["set_auto_start"] = original_set_auto_start
+        root.smoke_status = status
+        app.quit()
 
     def check(name, condition):
         results.append((name, bool(condition)))
@@ -674,8 +772,7 @@ def run_smoke_test(app: WalkReminder) -> None:
             root.after(200, step_mini)
         except Exception as exc:
             print(f"SMOKE FAIL: {type(exc).__name__}: {exc}", flush=True)
-            root.smoke_status = 1
-            app.quit()
+            finish(1)
 
     def step_mini():
         try:
@@ -685,13 +782,26 @@ def run_smoke_test(app: WalkReminder) -> None:
             root.update()
             check("恢复主窗口", root.state() == "normal")
             check("小条隐藏", not app.mini.winfo_viewable())
+            root.after(100, step_auto_start)
+        except Exception as exc:
+            print(f"SMOKE FAIL: {type(exc).__name__}: {exc}", flush=True)
+            finish(1)
+
+    def step_auto_start():
+        try:
+            check("启动选项未勾选", not app.auto_start_enabled.get())
+            app.auto_start_check.invoke()
+            check("开启开机启动", app.auto_start_enabled.get() and
+                  fake_registry.get(STARTUP_VALUE_NAME) == startup_command())
+            app.auto_start_check.invoke()
+            check("取消开机启动", not app.auto_start_enabled.get() and not fake_registry)
             for name, passed in results:
                 print(f"SMOKE {'PASS' if passed else 'FAIL'}: {name}", flush=True)
             print("SMOKE OK: all interaction checks passed", flush=True)
+            finish()
         except Exception as exc:
             print(f"SMOKE FAIL: {type(exc).__name__}: {exc}", flush=True)
-        finally:
-            app.quit()
+            finish(1)
 
     root.after(300, step_alert)
 
@@ -721,9 +831,15 @@ def main(argv=None):
             root.tk.call("tk", "scaling", scaling * 4 / 3)
     except (AttributeError, OSError, tk.TclError):
         pass
-    app = WalkReminder(root, minutes=args.minutes, test=args.test)
     if args.smoke_test:
+        # 在构造界面之前隔离真实启动项，避免验收产生系统副作用。
+        original_auto_start_enabled = globals()["auto_start_enabled"]
+        globals()["auto_start_enabled"] = lambda: False
+        app = WalkReminder(root, minutes=args.minutes, test=args.test)
+        globals()["auto_start_enabled"] = original_auto_start_enabled
         run_smoke_test(app)
+    else:
+        app = WalkReminder(root, minutes=args.minutes, test=args.test)
     root.mainloop()
     if getattr(root, "smoke_status", 0):
         return 1
